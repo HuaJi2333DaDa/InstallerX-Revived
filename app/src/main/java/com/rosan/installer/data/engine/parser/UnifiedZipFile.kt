@@ -6,6 +6,7 @@ import com.rosan.installer.domain.engine.model.source.DataEntity
 import com.rosan.installer.domain.engine.model.source.DataType
 import com.rosan.installer.domain.engine.model.source.SeekableZipArchive
 import com.rosan.installer.domain.engine.model.source.SeekableZipEntry
+import com.rosan.installer.domain.engine.model.source.ZIP_COMPRESSION_XZ
 import com.rosan.installer.domain.engine.model.source.ZipEntryMetadata
 import java.io.Closeable
 import java.io.File
@@ -88,8 +89,16 @@ class UnifiedZipFile internal constructor(
         }
     }
 
-    fun toDataEntity(entry: UnifiedZipEntry, parent: DataEntity.FileEntity): DataEntity {
+    fun toDataEntity(entry: UnifiedZipEntry, parent: DataEntity.FileEntity, deferLocalHeader: Boolean = false): DataEntity {
         require(entry in ownedEntries) { "ZIP entry does not belong to ${file.path}: ${entry.name}" }
+
+        if (deferLocalHeader && parent is DataEntity.FileDescriptorEntity && parent.isNetworkSource &&
+            entry.source is UnifiedZipEntrySource.Commons
+        ) {
+            // Listing/selecting splits needs central-directory metadata only. Resolve the local
+            // header when a selected entry is opened, after the analysis ZIP has been closed.
+            return DataEntity.ZipFileEntity(entry.name, parent, entry.toMetadata())
+        }
 
         val dataRange = entry.storedDataRange ?: resolveCommonsDataRange(entry)
         if (entry.compressionMethod == ZipEntry.STORED &&
@@ -122,7 +131,11 @@ class UnifiedZipFile internal constructor(
             entry.size >= 0L &&
             entry.compressedSize >= 0L &&
             entry.crc >= 0L &&
-            (entry.compressionMethod == ZipEntry.STORED || entry.compressionMethod == ZipEntry.DEFLATED)
+            (
+                entry.compressionMethod == ZipEntry.STORED ||
+                    entry.compressionMethod == ZipEntry.DEFLATED ||
+                    entry.compressionMethod == ZIP_COMPRESSION_XZ
+                )
         ) {
             return DataEntity.SeekableZipEntryEntity(
                 name = entry.name,

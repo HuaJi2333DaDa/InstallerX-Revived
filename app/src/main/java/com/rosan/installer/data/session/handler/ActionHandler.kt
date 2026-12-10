@@ -366,16 +366,14 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         val checkAppSignature = appSettingsRepo.getBoolean(BooleanSetting.CheckAppSignature, true).first()
         Timber.d("[id=$sessionId] App signature checks enabled: $checkAppSignature")
 
-        val checkSplitPackageSignatures = appSettingsRepo
-            .getBoolean(BooleanSetting.CheckSplitPackageSignatures, false)
-            .first()
-        Timber.d("[id=$sessionId] Split package signature checks enabled: $checkSplitPackageSignatures")
+        val checkSourceStamp = appSettingsRepo.getBoolean(BooleanSetting.CheckSourceStamp, true).first()
+        Timber.d("[id=$sessionId] Source stamp analysis enabled: $checkSourceStamp")
 
         val extra = AnalyseExtraEntity(
             cacheDirectory = cacheDirectory,
             isModuleFlashEnabled = isModuleEnabled,
             checkAppSignature = checkAppSignature,
-            checkSplitPackageSignatures = checkSplitPackageSignatures,
+            checkSourceStamp = checkSourceStamp,
         )
 
         val materializedSources = mutableSetOf<AnalysisMaterializationKey>()
@@ -395,8 +393,7 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
                     source.analysisMaterializationPolicy !=
                     AnalysisMaterializationPolicy.RETAINED_SOURCE_REPLACEMENT
                 ) {
-                    // Low Storage deliberately refuses this compatibility fallback: materializing
-                    // here would violate the mode's disk-usage contract.
+                    // Stream only refuses cached analysis fallback.
                     throw error
                 }
 
@@ -409,7 +406,7 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
                 Timber.i(
                     error,
                     "[id=$sessionId] Direct HTTP descriptor analysis is unsupported; " +
-                        "retaining the complete Smart-mode source and retrying.",
+                        "retaining the complete Automatic-mode source and retrying.",
                 )
                 session.data = sourceResolver.materializeForAnalysis(session.data, source)
                 session.progress.emit(ProgressEntity.InstallAnalysing)
@@ -835,9 +832,12 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         Timber.d("[id=$sessionId] uninstall: Starting for $packageName. Emitting ProgressEntity.Uninstalling.")
         session.progress.emit(ProgressEntity.Uninstalling)
 
+        val uninstallInfo = checkNotNull(session.uninstallInfo.value) { "Uninstall request has not been resolved" }
+        check(uninstallInfo.packageName == packageName) { "Uninstall package does not match the resolved request" }
         processUninstall(
             config = session.config,
             packageName = packageName,
+            userId = uninstallInfo.userId,
         )
         Timber.d("[id=$sessionId] uninstall: Succeeded for $packageName. Emitting ProgressEntity.UninstallSuccess.")
         session.progress.emit(ProgressEntity.UninstallSuccess)

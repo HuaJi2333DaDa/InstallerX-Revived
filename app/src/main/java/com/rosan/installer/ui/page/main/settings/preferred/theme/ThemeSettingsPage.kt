@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.twotone.Colorize
+import androidx.compose.material.icons.twotone.Contrast
 import androidx.compose.material.icons.twotone.InvertColors
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,6 +73,7 @@ import com.rosan.installer.ui.page.main.widget.setting.SegmentedColumn
 import com.rosan.installer.ui.page.main.widget.setting.SwitchWidget
 import com.rosan.installer.ui.theme.getMaterial3AppBarColor
 import com.rosan.installer.ui.theme.installerMaterial3BlurEffect
+import com.rosan.installer.ui.theme.material.PresetColors
 import com.rosan.installer.ui.theme.rememberMaterial3BlurBackdrop
 import org.koin.androidx.compose.koinViewModel
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -250,6 +252,15 @@ fun ThemeSettingsPage(viewModel: ThemeSettingsViewModel = koinViewModel()) {
                         )
                     }
                     item {
+                        SwitchWidget(
+                            icon = Icons.TwoTone.Contrast,
+                            title = stringResource(R.string.theme_settings_use_amoled),
+                            description = stringResource(R.string.theme_settings_use_amoled_desc),
+                            checked = uiState.useAmoled,
+                            onCheckedChange = { viewModel.dispatch(ThemeSettingsAction.SetUseAmoled(it)) },
+                        )
+                    }
+                    item {
                         BaseWidget(
                             icon = AppIcons.Palette,
                             title = stringResource(R.string.theme_settings_palette_style),
@@ -341,13 +352,17 @@ fun ThemeSettingsPage(viewModel: ThemeSettingsViewModel = koinViewModel()) {
                                                             ),
                                                             textColor = MaterialTheme.colorScheme.onSurface,
                                                             isSelected =
-                                                                uiState.seedColor == rawColor.color &&
-                                                                    !(
-                                                                        uiState.useDynamicColor &&
-                                                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                                                                        ),
+                                                                uiState.seedColor == rawColor.color,
                                                         ) {
-                                                            viewModel.dispatch(ThemeSettingsAction.SetSeedColor(rawColor.color))
+                                                            viewModel.dispatch(
+                                                                ThemeSettingsAction.SetSeedColor(
+                                                                    rawColor.color,
+                                                                    uiState.useDynamicColor &&
+                                                                        Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+                                                                        // If useDynamicColor is true but availableColors is PresetColors, the wallpaperColors have no valid values
+                                                                        uiState.availableColors != PresetColors,
+                                                                ),
+                                                            )
                                                         }
                                                     }
                                                 }
