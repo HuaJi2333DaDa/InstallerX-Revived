@@ -7,12 +7,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.rosan.installer.BuildConfig
 import com.rosan.installer.R
 import com.rosan.installer.core.bitmask.addFlag
 import com.rosan.installer.core.bitmask.hasFlag
 import com.rosan.installer.core.bitmask.removeFlag
-import com.rosan.installer.domain.device.provider.DeviceCapabilityProvider
 import com.rosan.installer.domain.engine.model.install.SessionMode
 import com.rosan.installer.domain.engine.model.install.UninstallFlags
 import com.rosan.installer.domain.engine.model.install.sourcePath
@@ -35,6 +33,8 @@ import com.rosan.installer.domain.settings.model.config.InstallMode
 import com.rosan.installer.domain.settings.model.config.InstallerMode
 import com.rosan.installer.domain.settings.repository.AppSettingsRepository
 import com.rosan.installer.domain.settings.repository.BooleanSetting
+import java.util.Collections
+import java.util.IdentityHashMap
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -60,7 +60,6 @@ class InstallerViewModel(
     private val getAppIcon: GetAppIconUseCase,
     private val getAppIconColor: GetAppIconColorUseCase,
     private val getAppLabel: GetAppLabelUseCase,
-    private val deviceCapabilityProvider: DeviceCapabilityProvider,
 ) : ViewModel() {
 
     // Event channel for one-off side effects (e.g. Toasts)
@@ -91,6 +90,7 @@ class InstallerViewModel(
     ) { local, prefs ->
         local.copy(
             viewSettings = local.viewSettings.copy(
+                isLoaded = true,
                 useBlur = prefs.useBlur,
                 closeSessionCountDown = prefs.closeSessionCountDown,
                 hideIdenticalComparisons = prefs.hideIdenticalInstallComparisons,
@@ -104,11 +104,13 @@ class InstallerViewModel(
                 checkAppSignature = prefs.checkAppSignature,
                 showSignatureInfoOnMatch = prefs.showSignatureInfoOnMatch,
                 showSignatureDetails = prefs.showSignatureDetails,
+                showArchitectureInfo = prefs.showArchitectureInfo,
                 detectXposedModule = prefs.detectXposedModule,
                 quickOpenLSPosed = prefs.quickOpenLSPosed,
                 autoSilentInstall = prefs.autoSilentInstall,
                 longClickBackgroundInstall = prefs.longClickBackgroundInstall,
                 labTapIconToShare = prefs.labTapIconToShare,
+                labTranslucentInstallSheet = prefs.labTranslucentInstallSheet,
                 labShowFilePath = local.tempLabShowFilePath ?: prefs.labShowFilePath,
                 labShowInstallInitiator = local.tempLabShowInstallInitiator ?: prefs.labShowInstallInitiator,
             ),
@@ -136,7 +138,6 @@ class InstallerViewModel(
     private var autoInstallJob: Job? = null
     private val settingsLoadingJob: Job
     private var collectRepoJob: Job? = null
-    private var unknownSourcePermissionLabelPackageName: String? = null
 
     init {
         settingsLoadingJob = loadInitialSettings()
@@ -166,7 +167,6 @@ class InstallerViewModel(
         val newConfig = updateBlock(_localState.value.config)
         session.config = newConfig
         _localState.update { it.copy(config = newConfig) }
-        fetchUnknownSourcePermissionAppLabel(newConfig)
     }
 
     fun dispatch(action: InstallerViewAction) {
@@ -196,7 +196,7 @@ class InstallerViewModel(
 
             is InstallerViewAction.InstallMultiple -> installMultiple()
 
-            is InstallerViewAction.Install -> install()
+            is InstallerViewAction.Install -> install(action.background)
 
             is InstallerViewAction.RequestUnknownSourcePermission -> requestUnknownSourcePermission()
 
@@ -230,12 +230,7 @@ class InstallerViewModel(
 
             is InstallerViewAction.TogglePackageSelection -> togglePackageSelection(action.packageName, action.entity)
 
-            is InstallerViewAction.SetApkSelection -> {
-                packageSelectionsBeforeClear.clear()
-                updateSelections { _, entity ->
-                    if (entity.app is AppEntity.ModuleEntity) entity.selected else action.selected
-                }
-            }
+            is InstallerViewAction.SetApkSelection -> setApkSelection(action.selected)
 
             is InstallerViewAction.ToggleUninstallFlag -> toggleUninstallFlag(action.flag, action.enable)
 
@@ -393,16 +388,13 @@ class InstallerViewModel(
                 config = session.config, // Synchronize the entire ConfigModel to UI state
                 currentPackageName = null,
                 initiatorAppLabel = null, // Reset label on new session
-                unknownSourcePermissionAppLabel = null,
                 analysisResults = session.analysisResults,
                 displayIcons = it.displayIcons.filterKeys { key -> key in validPackages } + analysedIcons,
                 error = session.error,
             )
         }
 
-        unknownSourcePermissionLabelPackageName = null
         fetchInitiatorAppLabel(session.config.initiatorPackageName)
-        fetchUnknownSourcePermissionAppLabel(session.config)
 
         collectRepoJob?.cancel()
         autoInstallJob?.cancel()
@@ -688,6 +680,7 @@ class InstallerViewModel(
     }.toMap()
 
     private fun toast(message: String) = _uiEvents.tryEmit(InstallerViewEvent.ShowToast(message))
+
     private fun toast(@StringRes resId: Int) = _uiEvents.tryEmit(InstallerViewEvent.ShowToastRes(resId))
 
     private fun close() {
@@ -811,10 +804,10 @@ class InstallerViewModel(
         }
     }
 
-    private fun install() {
+    private fun install(background: Boolean = false) {
         autoInstallJob?.cancel()
-        Timber.d("Standard foreground installation triggered. Contains Module: $isInstallingModule")
-        session.install(true)
+        Timber.d("Standard installation triggered. Background: $background, Contains Module: $isInstallingModule")
+        session.install(true, background)
     }
 
     private fun requestUnknownSourcePermission() {
@@ -853,9 +846,8 @@ class InstallerViewModel(
         val representative = entries.firstOrNull { it.app is AppEntity.BaseEntity } ?: entries.firstOrNull()
         if (representative !== target) return
 
-        val remembered = packageSelectionsBeforeClear.remove(packageName)?.takeIf { previous ->
-            previous.size == entries.size && previous.zip(entries).all { (old, current) -> old.app === current.app }
-        }
+        val remembered = takeRememberedSelection(packageName, entries)
+        val useRecommended = entries.none { it.selected }
         if (target.selected) packageSelectionsBeforeClear[packageName] = entries
         updateSelections { currentResult, entity ->
             when {
@@ -866,8 +858,42 @@ class InstallerViewModel(
                 remembered != null -> remembered.first { it.app === entity.app }.selected
 
                 // Before the first clear, retain the parser/user's split choices, only enabling the base.
-                else -> entity === target || entity.selected
+                else -> entity === target || entity.selected || (useRecommended && entity.recommended)
             }
+        }
+    }
+
+    /**
+     * Selects or clears every app, and leaves modules alone. Selecting keeps the files of apps that are
+     * already selected, restores the ones cleared before, and otherwise picks the recommended files.
+     */
+    private fun setApkSelection(selected: Boolean) {
+        val chosenApps = Collections.newSetFromMap(IdentityHashMap<AppEntity, Boolean>())
+        for (result in _localState.value.analysisResults) {
+            val entries = result.appEntities.filter { it.app !is AppEntity.ModuleEntity }
+            if (!selected) {
+                if (entries.isAppSelected()) packageSelectionsBeforeClear[result.packageName] = entries
+                continue
+            }
+            val choice = when {
+                entries.isAppSelected() -> entries
+
+                else ->
+                    takeRememberedSelection(result.packageName, entries)
+                        ?: entries.map { it.copy(selected = it.recommended) }
+            }
+            choice.filter { it.selected }.mapTo(chosenApps) { it.app }
+        }
+        updateSelections { _, entity ->
+            if (entity.app is AppEntity.ModuleEntity) entity.selected else entity.app in chosenApps
+        }
+    }
+
+    /** Takes the choices from before the package was cleared, unless they belong to another analysis. */
+    private fun takeRememberedSelection(packageName: String, entries: List<SelectInstallEntity>): List<SelectInstallEntity>? {
+        val previous = packageSelectionsBeforeClear.remove(packageName) ?: return null
+        return previous.takeIf {
+            it.size == entries.size && it.zip(entries).all { (old, current) -> old.app === current.app }
         }
     }
 
@@ -983,26 +1009,6 @@ class InstallerViewModel(
             // Await the result from the clean domain use case
             val label = getAppLabel(packageName)
             _localState.update { it.copy(initiatorAppLabel = label) }
-        }
-    }
-
-    private fun fetchUnknownSourcePermissionAppLabel(config: ConfigModel) {
-        val packageName = if (config.authorizer == Authorizer.None && !deviceCapabilityProvider.isSystemApp) {
-            BuildConfig.APPLICATION_ID
-        } else {
-            config.initiatorPackageName
-        }
-        if (packageName.isNullOrBlank()) {
-            unknownSourcePermissionLabelPackageName = null
-            _localState.update { it.copy(unknownSourcePermissionAppLabel = null) }
-            return
-        }
-        if (unknownSourcePermissionLabelPackageName == packageName) return
-
-        unknownSourcePermissionLabelPackageName = packageName
-        viewModelScope.launch {
-            val label = getAppLabel(packageName)
-            _localState.update { it.copy(unknownSourcePermissionAppLabel = label) }
         }
     }
 }

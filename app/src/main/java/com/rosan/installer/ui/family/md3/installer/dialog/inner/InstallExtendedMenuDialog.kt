@@ -33,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,7 +50,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rosan.installer.R
 import com.rosan.installer.domain.engine.model.packageinfo.AppEntity
 import com.rosan.installer.domain.engine.model.packageinfo.sortedBest
-import com.rosan.installer.domain.engine.model.source.DataType
 import com.rosan.installer.domain.settings.model.app.NamedPackage
 import com.rosan.installer.domain.settings.model.config.Authorizer
 import com.rosan.installer.domain.settings.model.config.InstallerMode
@@ -61,6 +59,7 @@ import com.rosan.installer.ui.family.md3.installer.dialog.DialogButton
 import com.rosan.installer.ui.family.md3.installer.dialog.DialogInnerParams
 import com.rosan.installer.ui.family.md3.installer.dialog.DialogParams
 import com.rosan.installer.ui.family.md3.installer.dialog.DialogParamsType
+import com.rosan.installer.ui.family.md3.installer.dialog.LocalDialogDismiss
 import com.rosan.installer.ui.family.md3.installer.dialog.dialogButtons
 import com.rosan.installer.ui.feature.installer.InstallerViewAction
 import com.rosan.installer.ui.feature.installer.InstallerViewModel
@@ -69,6 +68,10 @@ import com.rosan.installer.ui.feature.installer.menu.ExtendedMenuEntity
 import com.rosan.installer.ui.feature.installer.menu.ExtendedMenuItemEntity
 import com.rosan.installer.ui.feature.installer.menu.InstallExtendedMenuAction
 import com.rosan.installer.ui.feature.installer.menu.InstallExtendedSubMenuId
+import com.rosan.installer.ui.feature.installer.permissionDescription
+import com.rosan.installer.ui.feature.installer.permissionListDescription
+import com.rosan.installer.ui.feature.installer.permissionsWithChanges
+import com.rosan.installer.ui.feature.installer.rememberPermissionChanges
 import com.rosan.installer.util.pm.getBestPermissionLabel
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -85,8 +88,6 @@ fun installExtendedMenuDialog(viewModel: InstallerViewModel): DialogParams {
     val customizeUserEnabled = uiState.config.enableCustomizeUser
     val authorizer = uiState.config.authorizer
 
-    val containerType =
-        uiState.analysisResults.find { it.packageName == currentPackageName }?.appEntities?.first()?.app?.sourceType
     val installOptions = rememberInstallOptions(uiState.config.authorizer)
 
     val selectedInstaller = remember(selectedInstallerPackageName, managedPackages) {
@@ -100,6 +101,13 @@ fun installExtendedMenuDialog(viewModel: InstallerViewModel): DialogParams {
         InstallerMode.Custom -> stringResource(R.string.config_installer_mode_custom)
     }
 
+    val currentPackage = uiState.analysisResults.find { it.packageName == currentPackageName }
+    val permissionChanges = rememberPermissionChanges(currentPackage)
+    val hasPermissions = currentPackage?.appEntities.orEmpty().any {
+        it.selected && !(it.app as? AppEntity.BaseEntity)?.permissions.isNullOrEmpty()
+    }
+    val permissionListDescription = permissionListDescription(permissionChanges)
+
     val menuEntities = remember(
         installOptions,
         selectedInstaller,
@@ -109,17 +117,20 @@ fun installExtendedMenuDialog(viewModel: InstallerViewModel): DialogParams {
         selectedUserId,
         uiState.availableUsers,
         authorizer,
+        hasPermissions,
+        permissionChanges,
+        permissionListDescription,
     ) {
         buildList {
             // Permission List
-            if (containerType == DataType.APK) {
+            if (hasPermissions || permissionChanges != null) {
                 add(
                     ExtendedMenuEntity(
                         action = InstallExtendedMenuAction.PermissionList,
                         subMenuId = InstallExtendedSubMenuId.PermissionList,
                         menuItem = ExtendedMenuItemEntity(
                             nameResourceId = R.string.permission_list,
-                            descriptionResourceId = R.string.permission_list_desc,
+                            description = permissionListDescription,
                             icon = AppIcons.Permission,
                             action = null,
                         ),
@@ -201,12 +212,13 @@ fun installExtendedMenuDialog(viewModel: InstallerViewModel): DialogParams {
         buttons = dialogButtons(
             DialogParamsType.InstallExtendedMenu.id,
         ) {
+            val dismiss = LocalDialogDismiss.current
             listOf(
                 DialogButton(stringResource(R.string.next)) {
                     viewModel.dispatch(InstallerViewAction.InstallPrepare)
                 },
                 DialogButton(stringResource(R.string.cancel)) {
-                    viewModel.dispatch(InstallerViewAction.Close)
+                    dismiss(InstallerViewAction.Close)
                 },
             )
         },
@@ -541,9 +553,11 @@ fun MenuItemWidget(
                                     // Title inherits the default contentColor perfectly
                                     color = contentColor,
                                 )
-                                item.menuItem.descriptionResourceId?.let { descriptionId ->
+                                val description = item.menuItem.description
+                                    ?: item.menuItem.descriptionResourceId?.let { stringResource(it) }
+                                description?.let {
                                     Text(
-                                        text = stringResource(descriptionId),
+                                        text = it,
                                         style = MaterialTheme.typography.bodyMedium,
                                         // Apply the derived variant color for the description
                                         color = variantContentColor,
@@ -572,9 +586,9 @@ fun installExtendedMenuSubMenuDialog(viewModel: InstallerViewModel): DialogParam
         ?.map { it.app }
         ?.sortedBest()
         ?.firstOrNull()
-    val permissionList = remember(entity) {
-        (entity as? AppEntity.BaseEntity)?.permissions?.sorted()?.toMutableStateList()
-            ?: mutableStateListOf()
+    val permissionChanges = rememberPermissionChanges(currentPackage)
+    val permissionList = remember(entity, permissionChanges) {
+        permissionsWithChanges((entity as? AppEntity.BaseEntity)?.permissions.orEmpty(), permissionChanges)
     }
     return DialogParams(
         icon = DialogInnerParams(DialogParamsType.IconMenu.id, permissionIcon),
@@ -595,6 +609,7 @@ fun installExtendedMenuSubMenuDialog(viewModel: InstallerViewModel): DialogParam
                 itemsIndexed(permissionList) { _, permission ->
                     PermissionCard(
                         permission = permission,
+                        description = permissionDescription(permission, permissionChanges),
                         // Note: If you need to read selection state from viewmodel later, use uiState here
                         isHighlight = false,
                     )
@@ -615,7 +630,7 @@ fun installExtendedMenuSubMenuDialog(viewModel: InstallerViewModel): DialogParam
 }
 
 @Composable
-fun PermissionCard(permission: String, isHighlight: Boolean) {
+fun PermissionCard(permission: String, description: String, isHighlight: Boolean) {
     val context = LocalContext.current
 
     val permissionLabel = remember(permission) {
@@ -657,8 +672,8 @@ fun PermissionCard(permission: String, isHighlight: Boolean) {
                 color = contentColor,
             )
             Text(
-                // Subtitle shows the original permission string
-                text = permission,
+                // Subtitle shows the original permission string and how it changes
+                text = description,
                 style = MaterialTheme.typography.bodySmall,
                 // Use the variant color
                 color = variantContentColor,

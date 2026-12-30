@@ -3,6 +3,8 @@
 package com.rosan.installer.ui.feature.installer
 
 data class InstallerViewSettings(
+    // False until the stored preferences replace the defaults below.
+    val isLoaded: Boolean = false,
     val useBlur: Boolean = true,
     val preferSystemIconForUpdates: Boolean = false,
     val closeSessionCountDown: Int = 3,
@@ -21,10 +23,12 @@ data class InstallerViewSettings(
     val checkAppSignature: Boolean = true,
     val showSignatureInfoOnMatch: Boolean = false,
     val showSignatureDetails: Boolean = false,
+    val showArchitectureInfo: Boolean = true,
     val detectXposedModule: Boolean = true,
     val quickOpenLSPosed: Boolean = true,
     // Lab
     val labTapIconToShare: Boolean = false,
+    val labTranslucentInstallSheet: Boolean = false,
     val labShowFilePath: Boolean = false,
     val labShowInstallInitiator: Boolean = false,
 )

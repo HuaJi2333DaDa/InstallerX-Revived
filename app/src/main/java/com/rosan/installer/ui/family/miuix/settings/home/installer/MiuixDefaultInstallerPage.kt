@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,6 +36,7 @@ import com.rosan.installer.R
 import com.rosan.installer.domain.settings.model.config.Authorizer
 import com.rosan.installer.ui.family.miuix.widgets.ErrorDisplaySheet
 import com.rosan.installer.ui.family.miuix.widgets.InstallerMiuixBackButton
+import com.rosan.installer.ui.family.miuix.widgets.InstallerMiuixLoadingDialog
 import com.rosan.installer.ui.family.miuix.widgets.InstallerMiuixTopAppBar
 import com.rosan.installer.ui.family.miuix.widgets.installerMiuixTopBarScroll
 import com.rosan.installer.ui.feature.settings.home.HomePageViewAction
@@ -43,7 +45,6 @@ import com.rosan.installer.ui.feature.settings.home.HomePageViewModel
 import com.rosan.installer.ui.feature.settings.home.delayDefaultInstallerProgressIfNeeded
 import com.rosan.installer.ui.miuix.theme.rememberMiuixBlurBackdrop
 import com.rosan.installer.ui.miuix.widgets.InstallerMiuixBackdropSurface
-import com.rosan.installer.ui.miuix.widgets.MiuixBlockingLoadingDialog
 import com.rosan.installer.ui.miuix.widgets.MiuixSettingsTipCard
 import com.rosan.installer.ui.miuix.widgets.MiuixSwitchWidget
 import com.rosan.installer.ui.navigation.LocalNavigator
@@ -75,7 +76,7 @@ fun MiuixDefaultInstallerPage(useBlur: Boolean, viewModel: HomePageViewModel = k
     }
     val showErrorSheet = remember { mutableStateOf(false) }
     var showDefaultInstallerProgress by remember { mutableStateOf(false) }
-    var defaultInstallerProgressStartedAt by remember { mutableStateOf(0L) }
+    var defaultInstallerProgressStartedAt by remember { mutableLongStateOf(0L) }
     var defaultInstallerProgressTextResId by remember {
         mutableStateOf(R.string.locking_default_installer)
     }
@@ -231,7 +232,7 @@ fun MiuixDefaultInstallerPage(useBlur: Boolean, viewModel: HomePageViewModel = k
         )
     }
 
-    MiuixBlockingLoadingDialog(
+    InstallerMiuixLoadingDialog(
         visible = showDefaultInstallerProgress,
         text = stringResource(defaultInstallerProgressTextResId),
     )

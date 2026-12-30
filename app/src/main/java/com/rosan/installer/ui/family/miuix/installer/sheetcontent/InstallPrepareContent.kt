@@ -58,14 +58,18 @@ import com.rosan.installer.ui.core.icons.AppIcons
 import com.rosan.installer.ui.family.miuix.installer.components.AdaptiveInfoRow
 import com.rosan.installer.ui.family.miuix.installer.components.AppInfoSlot
 import com.rosan.installer.ui.family.miuix.installer.components.AppInfoState
+import com.rosan.installer.ui.family.miuix.installer.components.InstallerSheetButton
+import com.rosan.installer.ui.family.miuix.installer.components.InstallerSheetButtonRole
+import com.rosan.installer.ui.family.miuix.installer.components.InstallerSheetCard
 import com.rosan.installer.ui.feature.installer.InstallerViewAction
 import com.rosan.installer.ui.feature.installer.InstallerViewModel
 import com.rosan.installer.ui.feature.installer.mapper.InstallNoticeResources
 import com.rosan.installer.ui.feature.installer.mapper.InstallStateUiMapper
+import com.rosan.installer.ui.feature.installer.permissionListDescription
+import com.rosan.installer.ui.feature.installer.rememberPermissionChanges
 import com.rosan.installer.ui.miuix.widgets.MiuixInfoChipGroup
 import com.rosan.installer.ui.miuix.widgets.MiuixInstallerTipCard
 import com.rosan.installer.ui.miuix.widgets.MiuixNavigationItemWidget
-import com.rosan.installer.ui.theme.miuixSheetCardColors
 import com.rosan.installer.ui.util.formatSize
 import com.rosan.installer.ui.util.isGestureNavigation
 import com.rosan.installer.util.toast
@@ -74,13 +78,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 
 @Composable
 fun InstallPrepareContent(
@@ -207,6 +207,11 @@ fun InstallPrepareContent(
     val textArch32 = stringResource(R.string.installer_prepare_arch_32_notice)
     val tagEmulated = stringResource(R.string.tag_arch_emulated)
     val textArchMismatch = stringResource(R.string.installer_prepare_arch_mismatch_notice)
+    val tagArchUniversal = stringResource(R.string.tag_arch_universal)
+    val tagArchNone = stringResource(R.string.tag_arch_none)
+    val textArchInfo = stringResource(R.string.installer_prepare_arch_info)
+    val textArchNone = stringResource(R.string.installer_prepare_arch_none_notice)
+    val textArchChanged = stringResource(R.string.installer_prepare_arch_changed_notice)
     val tagIdentical = stringResource(R.string.tag_identical)
     val textIdentical = stringResource(R.string.installer_prepare_identical_notice)
     val tagXposed = stringResource(R.string.tag_xposed)
@@ -282,6 +287,11 @@ fun InstallPrepareContent(
             textArch32 = textArch32,
             tagEmulated = tagEmulated,
             textArchMismatchFormat = textArchMismatch,
+            tagArchUniversal = tagArchUniversal,
+            tagArchNone = tagArchNone,
+            textArchInfoFormat = textArchInfo,
+            textArchNone = textArchNone,
+            textArchChangedFormat = textArchChanged,
             tagIdentical = tagIdentical,
             textIdentical = textIdentical,
             tagXposed = tagXposed,
@@ -318,6 +328,7 @@ fun InstallPrepareContent(
         checkAppSignature,
         settings.showSignatureInfoOnMatch,
         settings.showSignatureDetails,
+        settings.showArchitectureInfo,
         settings.detectXposedModule,
         checkOplusOsdk,
         deviceOplusOsdkVersion,
@@ -337,6 +348,7 @@ fun InstallPrepareContent(
             checkAppSignature = checkAppSignature,
             showSignatureInfoOnMatch = settings.showSignatureInfoOnMatch,
             showSignatureDetails = settings.showSignatureDetails,
+            showArchitectureInfo = settings.showArchitectureInfo,
             detectXposedModule = settings.detectXposedModule,
         )
 
@@ -344,6 +356,7 @@ fun InstallPrepareContent(
         installStateUiMapper.mapToUiState(domainState)
     }
     val notices = installStateResult.notices
+    val permissionChanges = rememberPermissionChanges(currentPackage)
     val buttonTextId = installStateResult.buttonTextId
 
     LazyColumn(
@@ -371,11 +384,10 @@ fun InstallPrepareContent(
             )
         }
         item {
-            Card(
+            InstallerSheetCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp),
-                colors = miuixSheetCardColors(),
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -508,17 +520,16 @@ fun InstallPrepareContent(
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
-                Card(
+                InstallerSheetCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 8.dp),
-                    colors = miuixSheetCardColors(),
                 ) {
                     // Permissions List
-                    if (rawBaseEntity?.permissions?.isNotEmpty() == true) {
+                    if (rawBaseEntity?.permissions?.isNotEmpty() == true || permissionChanges != null) {
                         MiuixNavigationItemWidget(
                             title = stringResource(R.string.permission_list),
-                            description = stringResource(R.string.permission_list_desc),
+                            description = permissionListDescription(permissionChanges),
                             // insideMargin = PaddingValues(12.dp),
                             onClick = { viewModel.dispatch(InstallerViewAction.ShowMiuixPermissionList) },
                         )
@@ -593,11 +604,10 @@ fun InstallPrepareContent(
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
-                Card(
+                InstallerSheetCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 8.dp),
-                    colors = miuixSheetCardColors(),
                 ) {
                     if (settings.labShowFilePath) {
                         // Safely extract the source path
@@ -701,27 +711,19 @@ fun InstallPrepareContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showExpandButton) {
-                    TextButton(
+                    InstallerSheetButton(
                         onClick = { isExpanded = !isExpanded },
                         text = if (isExpanded) stringResource(R.string.collapse) else stringResource(R.string.more),
-                        colors = ButtonDefaults.textButtonColors(
-                            color = if (isDynamicColor) MiuixTheme.colorScheme.secondaryContainer else MiuixTheme.colorScheme.secondaryVariant,
-                            textColor = if (isDynamicColor) MiuixTheme.colorScheme.onSecondaryContainer else MiuixTheme.colorScheme.onSecondaryVariant,
-                        ),
                         modifier = Modifier.weight(1f),
                     )
                 } else {
-                    TextButton(
+                    InstallerSheetButton(
                         onClick = onCancel,
                         text = stringResource(R.string.cancel),
-                        colors = ButtonDefaults.textButtonColors(
-                            color = if (isDynamicColor) MiuixTheme.colorScheme.secondaryContainer else MiuixTheme.colorScheme.secondaryVariant,
-                            textColor = if (isDynamicColor) MiuixTheme.colorScheme.onSecondaryContainer else MiuixTheme.colorScheme.onSecondaryVariant,
-                        ),
                         modifier = Modifier.weight(1f),
                     )
                 }
-                TextButton(
+                InstallerSheetButton(
                     onClick = {
                         // Only trigger normal install if long press didn't happen
                         if (!hasLongPressed) onInstall()
@@ -729,7 +731,7 @@ fun InstallPrepareContent(
                     },
                     enabled = canInstall,
                     text = stringResource(buttonTextId),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    role = InstallerSheetButtonRole.Primary,
                     modifier = Modifier.weight(1f),
                     interactionSource = interactionSource,
                 )

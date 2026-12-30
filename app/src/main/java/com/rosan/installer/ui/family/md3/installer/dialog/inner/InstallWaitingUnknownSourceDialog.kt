@@ -23,6 +23,7 @@ import com.rosan.installer.ui.family.md3.installer.dialog.DialogButton
 import com.rosan.installer.ui.family.md3.installer.dialog.DialogInnerParams
 import com.rosan.installer.ui.family.md3.installer.dialog.DialogParams
 import com.rosan.installer.ui.family.md3.installer.dialog.DialogParamsType
+import com.rosan.installer.ui.family.md3.installer.dialog.LocalDialogDismiss
 import com.rosan.installer.ui.family.md3.installer.dialog.dialogButtons
 import com.rosan.installer.ui.feature.installer.InstallerViewAction
 import com.rosan.installer.ui.feature.installer.InstallerViewModel
@@ -32,9 +33,7 @@ import com.rosan.installer.ui.feature.installer.rememberUnknownSourcePermissionA
 @Composable
 fun installWaitingUnknownSourceDialog(viewModel: InstallerViewModel): DialogParams {
     val uiState = viewModel.uiState.collectAsStateWithLifecycle().value
-    val sourceAppLabel = uiState.unknownSourcePermissionAppLabel
-        ?: uiState.initiatorAppLabel
-        ?: stringResource(R.string.installer_label_unknown)
+    val sourceAppLabel = stringResource(R.string.app_name)
     val description = stringResource(R.string.installer_waiting_unknown_source_desc, sourceAppLabel)
     val showPermissionAction = rememberUnknownSourcePermissionActionVisible(
         isWaitingUnknownSource = true,
@@ -76,6 +75,7 @@ fun installWaitingUnknownSourceDialog(viewModel: InstallerViewModel): DialogPara
         buttons = dialogButtons(
             DialogParamsType.ButtonsCancel.id,
         ) {
+            val dismiss = LocalDialogDismiss.current
             buildList {
                 if (showPermissionAction) {
                     add(
@@ -86,7 +86,7 @@ fun installWaitingUnknownSourceDialog(viewModel: InstallerViewModel): DialogPara
                 }
                 add(
                     DialogButton(stringResource(R.string.cancel)) {
-                        viewModel.dispatch(InstallerViewAction.Cancel)
+                        dismiss(InstallerViewAction.Cancel)
                     },
                 )
             }

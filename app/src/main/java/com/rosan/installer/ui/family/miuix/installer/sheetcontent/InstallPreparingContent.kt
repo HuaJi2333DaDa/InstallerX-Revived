@@ -16,9 +16,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rosan.installer.R
+import com.rosan.installer.ui.family.miuix.installer.components.InstallerSheetDefaults
 import com.rosan.installer.ui.feature.installer.InstallerStage
 import com.rosan.installer.ui.feature.installer.InstallerViewModel
 import com.rosan.installer.ui.miuix.widgets.ProgressButton
@@ -27,7 +29,6 @@ import com.rosan.installer.ui.util.isGestureNavigation
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 
 @Composable
 fun InstallPreparingContent(
@@ -61,7 +62,7 @@ fun InstallPreparingContent(
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(bottom = 100.dp),
+                .padding(start = 24.dp, end = 24.dp, bottom = 100.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             InfiniteProgressIndicator()
@@ -72,11 +73,13 @@ fun InstallPreparingContent(
                 text = descriptionText ?: stringResource(descriptionRes),
                 color = MiuixTheme.colorScheme.onSurface,
                 style = MiuixTheme.textStyles.body1,
+                textAlign = TextAlign.Center,
             )
         }
 
+        val tonalColors = InstallerSheetDefaults.buttonColors()
         val contentColor = if (animatedProgress < 0.45f) {
-            if (isDynamicColor) MiuixTheme.colorScheme.onSecondaryContainer else MiuixTheme.colorScheme.onSecondaryVariant
+            tonalColors.contentColor
         } else {
             MiuixTheme.colorScheme.onPrimary
         }
@@ -91,7 +94,7 @@ fun InstallPreparingContent(
                     .navigationBarsPadding()
                     .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = if (isGestureNavigation()) 24.dp else 0.dp),
                 colors = ProgressButtonDefaults.progressButtonColors(
-                    trackColor = if (isDynamicColor) MiuixTheme.colorScheme.secondaryContainer else MiuixTheme.colorScheme.secondaryVariant,
+                    trackColor = tonalColors.color,
                     progressColor = MiuixTheme.colorScheme.primary,
                     contentColor = contentColor,
                 ),

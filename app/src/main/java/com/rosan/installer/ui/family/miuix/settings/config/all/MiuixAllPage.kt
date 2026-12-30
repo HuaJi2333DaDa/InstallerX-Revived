@@ -44,6 +44,7 @@ import com.rosan.installer.ui.feature.settings.config.all.AllViewModel
 import com.rosan.installer.ui.feature.settings.config.all.AllViewState
 import com.rosan.installer.ui.miuix.theme.rememberMiuixBlurBackdrop
 import com.rosan.installer.ui.miuix.widgets.MiuixBadge
+import com.rosan.installer.ui.miuix.widgets.rememberMiuixPageContentInsets
 import com.rosan.installer.ui.navigation.LocalNavigator
 import org.koin.androidx.compose.koinViewModel
 import top.yukonga.miuix.kmp.basic.Card
@@ -67,7 +68,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun MiuixAllPage(
     enableBlur: Boolean,
-    useOs4: Boolean = false,
     viewModel: AllViewModel = koinViewModel(),
     title: String,
     outerPadding: PaddingValues,
@@ -98,9 +98,9 @@ fun MiuixAllPage(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        contentWindowInsets = rememberMiuixPageContentInsets(),
         topBar = {
             InstallerMiuixTopAppBar(
-                useOs4 = useOs4,
                 backdrop = topBarBackdrop,
                 isContentScrolled = isContentScrolled,
                 title = title,
@@ -163,13 +163,13 @@ fun MiuixAllPage(
                         state = listState,
                     ) {
                         if (!uiState.userReadScopeTips) {
-                            item {
+                            item(key = "scope_tip") {
                                 MiuixScopeTipCard(viewModel = viewModel)
                             }
                         }
                         /*else item { Spacer(modifier = Modifier.size(6.dp)) }*/
 
-                        items(configs) {
+                        items(configs, key = { it.id }) {
                             DataItemWidget(viewModel, it, it.id == minId)
                         }
                     }
