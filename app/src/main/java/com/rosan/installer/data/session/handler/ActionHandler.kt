@@ -46,6 +46,7 @@ import com.rosan.installer.domain.session.model.ProgressEntity
 import com.rosan.installer.domain.session.model.SelectInstallEntity
 import com.rosan.installer.domain.session.model.UnarchiveErrorInfo
 import com.rosan.installer.domain.session.model.sessionIdOrNull
+import com.rosan.installer.domain.session.repository.InstallerSessionRepository
 import com.rosan.installer.domain.session.repository.NetworkResolver
 import com.rosan.installer.domain.settings.model.config.Authorizer
 import com.rosan.installer.domain.settings.model.config.BiometricAuthMode
@@ -58,7 +59,10 @@ import com.rosan.installer.domain.settings.repository.StringSetting
 import com.rosan.installer.framework.auth.safeBiometricAuthOrThrow
 import com.rosan.installer.framework.packageupdate.SelfUpdateRecoveryManager
 import com.rosan.installer.util.getErrorMessage
+import com.rosan.installer.util.isAuthorizerUnavailable
 import java.io.File
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +70,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -254,7 +259,7 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
 
             is InstallerSessionRepositoryImpl.Action.Analyse -> analyse()
 
-            is InstallerSessionRepositoryImpl.Action.Install -> handleSingleInstall(action.triggerAuth)
+            is InstallerSessionRepositoryImpl.Action.Install -> handleSingleInstall(action.triggerAuth, action.background)
 
             is InstallerSessionRepositoryImpl.Action.InstallMultiple -> handleMultiInstall(action.triggerAuth)
 
@@ -369,11 +374,16 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         val checkSourceStamp = appSettingsRepo.getBoolean(BooleanSetting.CheckSourceStamp, true).first()
         Timber.d("[id=$sessionId] Source stamp analysis enabled: $checkSourceStamp")
 
+        val scanNestedArchitectures = appSettingsRepo.getBoolean(BooleanSetting.ShowArchitectureInfo, true).first() &&
+            appSettingsRepo.getBoolean(BooleanSetting.ScanBundleArchitectures, true).first()
+        Timber.d("[id=$sessionId] Nested architecture scan enabled: $scanNestedArchitectures")
+
         val extra = AnalyseExtraEntity(
             cacheDirectory = cacheDirectory,
             isModuleFlashEnabled = isModuleEnabled,
             checkAppSignature = checkAppSignature,
             checkSourceStamp = checkSourceStamp,
+            scanNestedArchitectures = scanNestedArchitectures,
         )
 
         val materializedSources = mutableSetOf<AnalysisMaterializationKey>()
@@ -439,16 +449,10 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
      */
     private suspend fun requestUserBiometricAuthentication(isInstall: Boolean) {
         val requireBiometricAuth = if (isInstall) {
-            val globalMode = appSettingsRepo.getString(
-                StringSetting.InstallerBiometricAuthMode,
-                BiometricAuthMode.FollowConfig.value,
-            ).first().let { BiometricAuthMode.fromValueOrDefault(it) }
-
-            when (globalMode) {
-                BiometricAuthMode.Disable -> false
-                BiometricAuthMode.Enable -> true
-                BiometricAuthMode.FollowConfig -> session.config.requireBiometricAuth
-            }
+            shouldRequireInstallBiometricAuth(
+                globalMode = getInstallerBiometricAuthMode(),
+                configRequireBiometricAuth = session.config.requireBiometricAuth,
+            )
         } else {
             appSettingsRepo.getBoolean(BooleanSetting.UninstallerRequireBiometricAuth, false).first()
         }
@@ -467,12 +471,20 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         )
     }
 
-    private suspend fun handleSingleInstall(triggerAuth: Boolean) {
-        if (triggerAuth) {
-            requestUserBiometricAuthentication(true)
-        }
-        session.moduleLog = emptyList()
-        performInstallLogic()
+    private suspend fun getInstallerBiometricAuthMode(): BiometricAuthMode = appSettingsRepo.getString(
+        StringSetting.InstallerBiometricAuthMode,
+        BiometricAuthMode.FollowConfig.value,
+    ).first().let { BiometricAuthMode.fromValueOrDefault(it) }
+
+    private suspend fun handleSingleInstall(triggerAuth: Boolean, background: Boolean) {
+        val isRetry = session.progress.first() is ProgressEntity.InstallFailed
+        executeSingleInstall(
+            session = session,
+            triggerAuth = triggerAuth,
+            background = background,
+            authenticate = { requestUserBiometricAuthentication(true) },
+            performInstall = { keepRetryVisible(isRetry, install = ::performInstallLogic) },
+        )
     }
 
     private suspend fun handleMultiInstall(triggerAuth: Boolean) {
@@ -725,7 +737,7 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         if (!isCallerVerified) {
             Timber.w(
                 "[id=$sessionId] Caller identity is unavailable for platform session " +
-                    "$sysSessionId; requiring an explicit user decision.",
+                    "$sysSessionId; relying on its recorded installer ${unresolvedDetails.installerPackageName}.",
             )
         }
         val details = unresolvedDetails.copy(isCallerVerified = isCallerVerified)
@@ -746,21 +758,23 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
             Timber.w("[id=$sessionId] resolveConfirmInstall: Session $sysSessionId is not requesting pre-approval. Rejecting.")
             session.confirmationDetails.value = details
             session.confirmationState.value = ConfirmationState.AwaitingDecision(details)
-            handleConfirm(sysSessionId, false)
+            handleConfirm(sysSessionId, false, triggerAuth = false)
             return
         }
 
         session.confirmationDetails.value = details
         session.confirmationState.value = ConfirmationState.AwaitingDecision(details)
 
-        val canAutoApproveSession =
-            isCallerVerified &&
-                session.config.autoApproveSession &&
-                !appSettingsRepo.getBoolean(BooleanSetting.LabRespectPlatformInstallPolicy, false).first()
+        val canAutoApproveSession = shouldAutoApproveSession(
+            requestType = requestType,
+            isCallerVerified = isCallerVerified,
+            installerPackageName = details.installerPackageName,
+            configAutoApproveSession = session.config.autoApproveSession,
+        )
 
         if (canAutoApproveSession) {
             Timber.d("[id=$sessionId] resolveConfirmInstall: Auto approving system session $sysSessionId.")
-            handleConfirm(sysSessionId, true)
+            handleConfirm(sysSessionId, true, triggerAuth = false)
             return
         }
 
@@ -843,7 +857,7 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         session.progress.emit(ProgressEntity.UninstallSuccess)
     }
 
-    private suspend fun handleConfirm(sessionId: Int, granted: Boolean) {
+    private suspend fun handleConfirm(sessionId: Int, granted: Boolean, triggerAuth: Boolean = granted) {
         val detailsBeforeApprove = when (val state = session.confirmationState.value) {
             is ConfirmationState.AwaitingDecision -> state.details.takeIf {
                 it.sessionId == sessionId
@@ -870,12 +884,28 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         session.confirmationState.value = ConfirmationState.Submitting(detailsBeforeApprove, granted)
         Timber.d("[id=${this.sessionId}] ApproveSession: $granted for session $sessionId")
         try {
+            val requireAuth = shouldRequireSessionConfirmationBiometricAuth(
+                granted = granted,
+                triggerAuth = triggerAuth,
+                isSelfSession = detailsBeforeApprove.isSelfSession,
+                globalMode = getInstallerBiometricAuthMode(),
+                configRequireBiometricAuth = session.config.requireBiometricAuth,
+            )
+            if (requireAuth) {
+                requestUserBiometricAuthentication(true)
+            }
             approveSession(
                 sessionId = sessionId,
                 granted = granted,
                 config = session.config,
                 details = detailsBeforeApprove,
             )
+        } catch (error: AuthenticationFailedException) {
+            Timber.w("[id=${this.sessionId}] Biometric auth failed for platform session $sessionId.")
+            session.confirmationState.value = ConfirmationState.AwaitingDecision(detailsBeforeApprove)
+            val emitted = session.toastEvents.tryEmit(error.getErrorMessage(context))
+            Timber.d("[id=${this.sessionId}] Auth failure toast emitted=$emitted")
+            return
         } catch (error: CancellationException) {
             session.confirmationState.value = ConfirmationState.AwaitingDecision(detailsBeforeApprove)
             throw error
@@ -979,10 +1009,10 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         Timber.d("[id=$sessionId] clearCacheDirectory: Clearing cache...")
 
         // 1. Clear file system trackers
-        sourceResolver.getTrackedCloseables().forEach { runCatching { it.close() } }
+        sourceResolver.getTrackedCloseables().forEach { val _ = runCatching { it.close() } }
 
         // 2. Clear physical cache files
-        File(cacheDirectory).runCatching {
+        val _ = File(cacheDirectory).runCatching {
             if (exists()) deleteRecursively()
         }
 
@@ -1023,3 +1053,87 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         const val INVALID_UID = -1
     }
 }
+
+internal suspend fun executeSingleInstall(
+    session: InstallerSessionRepository,
+    triggerAuth: Boolean,
+    background: Boolean,
+    authenticate: suspend () -> Unit,
+    performInstall: suspend () -> Unit,
+) {
+    if (triggerAuth) {
+        authenticate()
+    }
+    if (background) {
+        session.background(true)
+    }
+    session.moduleLog = emptyList()
+    performInstall()
+}
+
+/**
+ * Delays an immediate authorizer failure on a retry.
+ *
+ * Session progress keeps only the latest state, so a failure within a few milliseconds replaces
+ * the installing state before it is shown and the retry looks like it did nothing.
+ */
+internal suspend fun keepRetryVisible(
+    isRetry: Boolean,
+    timeSource: TimeSource = TimeSource.Monotonic,
+    install: suspend () -> Unit,
+) {
+    val startedAt = timeSource.markNow()
+    try {
+        install()
+    } catch (error: Exception) {
+        if (isRetry && error.isAuthorizerUnavailable()) {
+            delay(MIN_RETRY_VISIBLE_DURATION - startedAt.elapsedNow())
+        }
+        throw error
+    }
+}
+
+private val MIN_RETRY_VISIBLE_DURATION = 500.milliseconds
+
+internal fun shouldRequireInstallBiometricAuth(
+    globalMode: BiometricAuthMode,
+    configRequireBiometricAuth: Boolean,
+): Boolean = when (globalMode) {
+    BiometricAuthMode.Disable -> false
+    BiometricAuthMode.Enable -> true
+    BiometricAuthMode.FollowConfig -> configRequireBiometricAuth
+}
+
+/**
+ * Decides whether a session is approved without asking the user.
+ *
+ * The confirmation caller is usually unknown: the platform has no API for it before Android 14 and
+ * hides it afterwards unless the caller shares its identity. The installer recorded in the session
+ * is enough in that case. The profile is matched against it, and the system only lets apps holding
+ * INSTALL_PACKAGES record a package other than their own. Without it the profile comes from the
+ * spoofable referrer, so the user has to decide. Pre-approval always needs a verified caller.
+ *
+ * A known caller that does not own the session is rejected before this point.
+ */
+internal fun shouldAutoApproveSession(
+    requestType: ConfirmationRequestType,
+    isCallerVerified: Boolean,
+    installerPackageName: String?,
+    configAutoApproveSession: Boolean,
+): Boolean = configAutoApproveSession &&
+    (isCallerVerified || requestType != ConfirmationRequestType.PRE_APPROVAL && !installerPackageName.isNullOrBlank())
+
+/**
+ * Session confirmation requires biometric auth only for manual approvals of external sessions.
+ * Self sessions were already authenticated when InstallerX started the install.
+ */
+internal fun shouldRequireSessionConfirmationBiometricAuth(
+    granted: Boolean,
+    triggerAuth: Boolean,
+    isSelfSession: Boolean,
+    globalMode: BiometricAuthMode,
+    configRequireBiometricAuth: Boolean,
+): Boolean = granted &&
+    triggerAuth &&
+    !isSelfSession &&
+    shouldRequireInstallBiometricAuth(globalMode, configRequireBiometricAuth)
